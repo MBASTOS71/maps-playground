@@ -198,7 +198,12 @@ async function refresh() {
         liveMarker.position = pos;
         liveMarker.map = map;
         liveMarker.title = dev.name;
-        if (!fitted) { map.setCenter(pos); map.setZoom(14); fitted = true; }
+        if (!fitted) {
+          const gps = pts.filter(p => p.lat != null);
+          if (gps.length > 1) { const b = new google.maps.LatLngBounds(); gps.forEach(p => b.extend({ lat: p.lat, lng: p.lon })); map.fitBounds(b, 40); }
+          else { map.setCenter(pos); map.setZoom(14); }
+          fitted = true;
+        }
       }
     }
     setStatus(`Atualizado às ${new Date().toLocaleTimeString("pt-BR")}`, "o");
