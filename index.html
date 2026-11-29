@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google Maps Playground</title>
+<style>
+:root{--bg:#0f1217;--panel:#171b22;--line:#2a303b;--ink:#e8ebf0;--mut:#9aa3b2;--acc:#4f8cff;--err:#ff6b6b;--ok:#4cd08a}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);height:100vh;display:grid;grid-template-columns:340px 1fr}
+aside{background:var(--panel);border-right:1px solid var(--line);overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:14px}
+h1{font-size:17px;margin:0}
+h2{font-size:13px;margin:0 0 6px;color:var(--mut);font-weight:600}
+section{border:1px solid var(--line);border-radius:8px;padding:10px}
+input,select,button{font:inherit;color:var(--ink);background:#0f1217;border:1px solid var(--line);border-radius:6px;padding:7px 9px;width:100%}
+button{background:var(--acc);border:0;cursor:pointer;font-weight:600}
+button.sec{background:#2a303b}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.row{display:flex;gap:6px;margin-top:6px}.row>*{flex:1}
+label.chk{display:flex;gap:6px;align-items:center;margin-top:6px}label.chk input{width:auto}
+#map{height:100vh}
+#markers{list-style:none;margin:6px 0 0;padding:0;max-height:160px;overflow:auto}
+#markers li{display:flex;justify-content:space-between;gap:6px;padding:4px 0;border-bottom:1px solid var(--line);font-size:12px}
+#markers li button{width:auto;padding:2px 8px;background:#2a303b}
+#route{font-size:13px;margin-top:6px;color:var(--mut)}
+#log{font:12px/1.4 ui-monospace,Consolas,monospace;max-height:200px;overflow:auto;white-space:pre-wrap}
+.e{color:var(--err)}.o{color:var(--ok)}
+small{color:var(--mut)}
+@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:55vh auto;height:auto}#map{height:55vh;order:-1}aside{border:0}}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Google Maps Playground</h1>
+
+  <section>
+    <h2>Chave da API</h2>
+    <input id="key" autocomplete="off" placeholder="Cole sua chave AIza...">
+    <div class="row"><button id="reload" class="sec">Salvar chave e carregar</button></div>
+    <small>A chave fica salva só neste navegador. Clique no mapa para adicionar marcadores.</small>
+  </section>
+
+  <section>
+    <h2>Buscar endereço (Geocoding)</h2>
+    <input id="q" placeholder="Ex.: Av. Paulista, 1000, São Paulo">
+    <div class="row"><button id="go">Buscar</button><button id="me" class="sec">Minha posição</button></div>
+  </section>
+
+  <section>
+    <h2>Rota (Directions)</h2>
+    <input id="orig" placeholder="Origem">
+    <input id="dest" placeholder="Destino" style="margin-top:6px">
+    <div class="row">
+      <select id="mode"><option value="DRIVING">Carro</option><option value="WALKING">A pé</option><option value="BICYCLING">Bicicleta</option><option value="TRANSIT">Transporte</option></select>
+      <button id="rt">Traçar</button>
+    </div>
+    <div class="row"><button id="rtclr" class="sec">Limpar rota</button></div>
+    <div id="route"></div>
+  </section>
+
+  <section>
+    <h2>Camadas</h2>
+    <select id="type"><option value="roadmap">Mapa</option><option value="satellite">Satélite</option><option value="hybrid">Híbrido</option><option value="terrain">Terreno</option></select>
+    <label class="chk"><input type="checkbox" id="traffic"> Trânsito</label>
+    <label class="chk"><input type="checkbox" id="transit"> Transporte público</label>
+  </section>
+
+  <section>
+    <h2>Marcadores <span id="cnt">(0)</span></h2>
+    <div class="row"><button id="geo" class="sec">Copiar GeoJSON</button><button id="clr" class="sec">Limpar</button></div>
+    <ul id="markers"></ul>
+  </section>
+
+  <section>
+    <h2>Log</h2>
+    <div id="log"></div>
+  </section>
+</aside>
+<div id="map"></div>
+
+<script>
+{
+const DEFAULT_KEY = "";
+let KEY = DEFAULT_KEY;
+try { KEY = localStorage.getItem("gmaps_key") || DEFAULT_KEY; } catch (e) {}
+const $ = id => document.getElementById(id);
+$("key").value = KEY;
+
+const logEl = $("log");
+const log = (msg, cls = "") => {
+  const d = document.createElement("div");
+  d.className = cls;
+  d.textContent = new Date().toLocaleTimeString() + "  " + msg;
+  logEl.prepend(d);
+};
+
+$("reload").onclick = () => {
+  try { localStorage.setItem("gmaps_key", $("key").value.trim()); } catch (e) {}
+  location.reload();
+};
+
+// Chamado pelo Google quando a chave é inválida / não autorizada para este domínio
+window.gm_authFailure = () => log("Falha de autenticação: chave inválida, sem faturamento ou domínio não autorizado (restrição de referrer).", "e");
+
+if (!KEY) { log("Cole sua chave da API acima e toque em \"Salvar chave e carregar\".", "e"); }
+else {
+// Bootstrap loader oficial (importLibrary)
+(g=>{var h,a,k,p="The Google Maps JavaScript API",c="google",l="importLibrary",q="__ib__",m=document,b=window;b=b[c]||(b[c]={});var d=b.maps||(b.maps={}),r=new Set,e=new URLSearchParams,u=()=>h||(h=new Promise(async(f,n)=>{await (a=m.createElement("script"));e.set("libraries",[...r]+"");for(k in g)e.set(k.replace(/[A-Z]/g,t=>"_"+t[0].toLowerCase()),g[k]);e.set("callback",c+".maps."+q);a.src=`https://maps.${c}apis.com/maps/api/js?`+e;d[q]=f;a.onerror=()=>h=n(Error(p+" could not load."));a.nonce=m.querySelector("script[nonce]")?.nonce||"";m.head.append(a)}));d[l]?console.warn(p+" only loads once. Ignoring:",g):d[l]=(f,...n)=>r.add(f)&&u().then(()=>d[l](f,...n))})({key: KEY, v: "weekly", language: "pt-BR", region: "BR"});
+
+let map, geocoder, dirSvc, dirRender, info, trafficLayer, transitLayer, AdvancedMarkerElement, PinElement;
+const markers = [];
+
+const fmtLL = ll => `${ll.lat().toFixed(6)}, ${ll.lng().toFixed(6)}`;
+
+function renderList() {
+  $("cnt").textContent = `(${markers.length})`;
+  const ul = $("markers");
+  ul.innerHTML = "";
+  markers.forEach((m, i) => {
+    const li = document.createElement("li");
+    const s = document.createElement("span");
+    s.textContent = `${i + 1}. ${m.label}`;
+    s.style.cursor = "pointer";
+    s.onclick = () => { map.panTo(m.pos); map.setZoom(Math.max(map.getZoom(), 15)); };
+    const b = document.createElement("button");
+    b.textContent = "×";
+    b.onclick = () => { m.marker.map = null; markers.splice(i, 1); renderList(); };
+    li.append(s, b);
+    ul.append(li);
+  });
+}
+
+function addMarker(pos, label) {
+  const pin = new PinElement({ glyph: String(markers.length + 1), background: "#4f8cff", borderColor: "#1d4ed8", glyphColor: "#fff" });
+  const marker = new AdvancedMarkerElement({ map, position: pos, content: pin.element, title: label, gmpDraggable: true });
+  const entry = { marker, pos, label };
+  marker.addListener("click", () => {
+    const div = document.createElement("div");
+    div.style.color = "#111";
+    div.textContent = `${entry.label} — ${fmtLL(entry.pos)}`;
+    info.setContent(div);
+    info.open({ map, anchor: marker });
+  });
+  marker.addListener("dragend", () => {
+    entry.pos = marker.position instanceof google.maps.LatLng ? marker.position : new google.maps.LatLng(marker.position);
+    log(`Marcador movido para ${fmtLL(entry.pos)}`);
+  });
+  markers.push(entry);
+  renderList();
+  return entry;
+}
+
+async function geocode(req) {
+  try {
+    const { results } = await geocoder.geocode(req);
+    return results;
+  } catch (e) {
+    log(`Geocoding falhou: ${e.code || e.message}. Verifique se a "Geocoding API" está ativada no projeto.`, "e");
+    return [];
+  }
+}
+
+async function init() {
+  try {
+    ({ AdvancedMarkerElement, PinElement } = await google.maps.importLibrary("marker"));
+    const { Map, InfoWindow } = await google.maps.importLibrary("maps");
+    const { Geocoder } = await google.maps.importLibrary("geocoding");
+    const { DirectionsService, DirectionsRenderer } = await google.maps.importLibrary("routes");
+
+    map = new Map($("map"), {
+      center: { lat: -23.5505, lng: -46.6333 },
+      zoom: 12,
+      mapId: "DEMO_MAP_ID",
+      mapTypeControl: false,
+      streetViewControl: true,
+      fullscreenControl: true
+    });
+    info = new InfoWindow();
+    geocoder = new Geocoder();
+    dirSvc = new DirectionsService();
+    dirRender = new DirectionsRenderer({ map, suppressMarkers: false });
+    trafficLayer = new google.maps.TrafficLayer();
+    transitLayer = new google.maps.TransitLayer();
+    log("Maps JavaScript API carregada.", "o");
+  } catch (e) {
+    log("Erro ao carregar a API: " + e.message, "e");
+    return;
+  }
+
+  map.addListener("click", async ev => {
+    const entry = addMarker(ev.latLng, fmtLL(ev.latLng));
+    const r = await geocode({ location: ev.latLng });
+    if (r[0]) { entry.label = r[0].formatted_address; entry.marker.title = entry.label; renderList(); log("Reverse geocode: " + entry.label, "o"); }
+  });
+
+  const search = async () => {
+    const q = $("q").value.trim();
+    if (!q) return;
+    const r = await geocode({ address: q });
+    if (!r.length) { log(`Nada encontrado para "${q}".`, "e"); return; }
+    const loc = r[0].geometry.location;
+    if (r[0].geometry.viewport) map.fitBounds(r[0].geometry.viewport); else map.setCenter(loc);
+    addMarker(loc, r[0].formatted_address);
+    log(`Encontrado: ${r[0].formatted_address} (${fmtLL(loc)})`, "o");
+  };
+  $("go").onclick = search;
+  $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+
+  $("me").onclick = () => {
+    if (!navigator.geolocation) { log("Geolocalização indisponível neste navegador.", "e"); return; }
+    navigator.geolocation.getCurrentPosition(p => {
+      const ll = new google.maps.LatLng(p.coords.latitude, p.coords.longitude);
+      map.setCenter(ll); map.setZoom(16);
+      addMarker(ll, "Minha posição");
+      log(`Posição: ${fmtLL(ll)} (±${Math.round(p.coords.accuracy)} m)`, "o");
+    }, err => log("Geolocalização negada/falhou: " + err.message, "e"));
+  };
+
+  $("rt").onclick = async () => {
+    const origin = $("orig").value.trim() || (markers[0] && markers[0].pos);
+    const destination = $("dest").value.trim() || (markers[1] && markers[1].pos);
+    if (!origin || !destination) { log("Informe origem e destino (ou adicione 2 marcadores).", "e"); return; }
+    try {
+      const res = await dirSvc.route({ origin, destination, travelMode: $("mode").value });
+      dirRender.setMap(map);
+      dirRender.setDirections(res);
+      const leg = res.routes[0].legs[0];
+      $("route").textContent = `${leg.distance.text} · ${leg.duration.text}`;
+      log(`Rota: ${leg.start_address} → ${leg.end_address} (${leg.distance.text}, ${leg.duration.text})`, "o");
+    } catch (e) {
+      $("route").textContent = "";
+      log(`Directions falhou: ${e.code || e.message}. Verifique se a "Directions API" está ativada.`, "e");
+    }
+  };
+  $("rtclr").onclick = () => { dirRender.setMap(null); $("route").textContent = ""; };
+
+  $("type").onchange = e => map.setMapTypeId(e.target.value);
+  $("traffic").onchange = e => trafficLayer.setMap(e.target.checked ? map : null);
+  $("transit").onchange = e => transitLayer.setMap(e.target.checked ? map : null);
+
+  $("clr").onclick = () => { markers.forEach(m => m.marker.map = null); markers.length = 0; renderList(); };
+  $("geo").onclick = async () => {
+    const gj = {
+      type: "FeatureCollection",
+      features: markers.map((m, i) => ({ type: "Feature", properties: { id: i + 1, label: m.label }, geometry: { type: "Point", coordinates: [m.pos.lng(), m.pos.lat()] } }))
+    };
+    try { await navigator.clipboard.writeText(JSON.stringify(gj, null, 2)); log("GeoJSON copiado para a área de transferência.", "o"); }
+    catch (e) { console.log(JSON.stringify(gj, null, 2)); log("Clipboard bloqueado; GeoJSON enviado ao console.", "e"); }
+  };
+}
+
+init();
+}
+}
+</script>
+</body>
+</html>
