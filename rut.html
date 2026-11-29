@@ -195,11 +195,11 @@ async function refresh() {
     const since = new Date(Date.now() - Number($("period").value) * 3600e3).toISOString();
     const [devs, pts] = await Promise.all([
       sb(`devices?select=id,name,model,last_lat,last_lon,last_fix_at,last_rssi,last_rsrp,last_rsrq,last_sinr,last_operator,last_net_type,last_signal_at&id=eq.${encodeURIComponent(id)}`),
-      sb(`positions?select=ts,lat,lon,speed,sats,rssi,rsrp,rsrq,sinr,operator,net_type&device_id=eq.${encodeURIComponent(id)}&ts=gte.${encodeURIComponent(since)}&order=ts.asc&limit=5000`),
+      sb(`positions?select=ts,source,lat,lon,speed,sats,rssi,rsrp,rsrq,sinr,operator,net_type&device_id=eq.${encodeURIComponent(id)}&ts=gte.${encodeURIComponent(since)}&order=ts.asc&limit=5000`),
     ]);
     const dev = devs[0];
     points = pts;
-    const lastGps = [...pts].reverse().find(p => p.lat != null);
+    const lastGps = [...pts].reverse().find(p => p.lat != null && p.source !== "signal");
     renderNow(dev, lastGps);
     if (map) {
       drawLayers();
