@@ -132,7 +132,7 @@ const ago = iso => {
 };
 const fmt = (v, u = "", d = 0) => v === null || v === undefined ? "—" : `${Number(v).toFixed(d)}${u}`;
 
-let map, info, liveMarker, trail, circles = [], devices = [], points = [], timer, AdvancedMarkerElement, PinElement, fitted = false;
+let map, info, liveMarker, trail, covLayer, devices = [], points = [], timer, AdvancedMarkerElement, PinElement, fitted = false;
 
 function renderNow(dev, last) {
   $("ago").textContent = dev.last_fix_at ? `Posição ${ago(dev.last_fix_at)}` : "Sem posição ainda";
@@ -167,22 +167,12 @@ function drawLayers() {
   trail.setPath(gps.map(p => ({ lat: p.lat, lng: p.lon })));
   trail.setMap($("showTrail").checked ? map : null);
 
-  circles.forEach(c => c.setMap(null));
-  circles = [];
+  covLayer.forEach(f => covLayer.remove(f));
   if ($("showCov").checked) {
     const m = $("metric").value;
     for (const p of gps) {
       if (p[m] == null) continue;
-      const g = grade(m, p[m]);
-      const c = new google.maps.Circle({ map, center: { lat: p.lat, lng: p.lon }, radius: 45,
-        strokeWeight: 0, fillColor: COLORS[g], fillOpacity: 0.75, clickable: true });
-      c.addListener("click", () => {
-        const d = document.createElement("div");
-        d.style.color = "#111";
-        d.textContent = `${new Date(p.ts).toLocaleString("pt-BR")} — RSRP ${fmt(p.rsrp)} · RSSI ${fmt(p.rssi)} · SINR ${fmt(p.sinr, "", 1)} · ${p.operator || ""} ${p.net_type || ""}`;
-        info.setContent(d); info.setPosition(c.getCenter()); info.open({ map });
-      });
-      circles.push(c);
+      covLayer.add({ geometry: new google.maps.Data.Point({ lat: p.lat, lng: p.lon }), properties: { p, color: COLORS[grade(m, p[m])] } });
     }
   }
   renderStats();
@@ -230,6 +220,15 @@ async function initMap() {
   ({ AdvancedMarkerElement, PinElement } = await google.maps.importLibrary("marker"));
   map = new Map($("map"), { center: { lat: -22.9, lng: -43.2 }, zoom: 9, mapId: "DEMO_MAP_ID", mapTypeControl: false, streetViewControl: false });
   info = new InfoWindow();
+  covLayer = new google.maps.Data({ map });
+  covLayer.setStyle(f => ({ icon: { path: google.maps.SymbolPath.CIRCLE, scale: 7, fillColor: f.getProperty("color"), fillOpacity: 0.9, strokeColor: "#ffffff", strokeWeight: 1 } }));
+  covLayer.addListener("click", ev => {
+    const p = ev.feature.getProperty("p");
+    const d = document.createElement("div");
+    d.style.color = "#111";
+    d.textContent = `${new Date(p.ts).toLocaleString("pt-BR")} — RSRP ${fmt(p.rsrp)} · RSSI ${fmt(p.rssi)} · SINR ${fmt(p.sinr, "", 1)} · ${p.operator || ""} ${p.net_type || ""}`;
+    info.setContent(d); info.setPosition(ev.latLng); info.open({ map });
+  });
   trail = new Polyline({ strokeColor: "#4f8cff", strokeOpacity: 0.9, strokeWeight: 4 });
   const pin = new PinElement({ background: "#4f8cff", borderColor: "#fff", glyphColor: "#fff", scale: 1.2 });
   liveMarker = new AdvancedMarkerElement({ content: pin.element });
