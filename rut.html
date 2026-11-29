@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rastreio RUT</title>
+<style>
+:root{--bg:#0f1217;--panel:#171b22;--line:#2a303b;--ink:#e8ebf0;--mut:#9aa3b2;--acc:#4f8cff;--err:#ff6b6b;--ok:#4cd08a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;font:15px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);height:100vh;display:grid;grid-template-columns:360px 1fr}
+aside{background:var(--panel);border-right:1px solid var(--line);overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:12px}
+h1{font-size:18px;margin:0}
+h2{font-size:13px;margin:0 0 6px;color:var(--mut);font-weight:600}
+section{border:1px solid var(--line);border-radius:8px;padding:10px}
+input,select,button{font:inherit;font-size:16px;color:var(--ink);background:#0f1217;border:1px solid var(--line);border-radius:6px;padding:8px 10px;width:100%;min-height:44px}
+button{background:var(--acc);border:0;cursor:pointer;font-weight:600}
+button.sec{background:#2a303b}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.row{display:flex;gap:6px;margin-top:6px}.row>*{flex:1}
+label.chk{display:flex;gap:8px;align-items:center;margin-top:6px}label.chk input{width:auto;min-height:0}
+#map{height:100vh}
+.big{font-size:26px;font-weight:700;line-height:1.1}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:14px;margin-top:6px}
+.kv dt{color:var(--mut)}.kv dd{margin:0;text-align:right;white-space:nowrap}
+.legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:13px;margin-top:6px}
+.legend span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:50%;display:inline-block}
+#status{font-size:13px;color:var(--mut)}
+.e{color:var(--err)}.o{color:var(--ok)}
+small{color:var(--mut)}
+a{color:var(--acc)}
+@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:auto auto;height:auto}#map{height:58vh;order:-1}aside{border:0}}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Rastreio RUT</h1>
+  <div id="status">Carregando…</div>
+
+  <section id="keybox" hidden>
+    <h2>Chave do Google Maps</h2>
+    <input id="key" autocomplete="off" placeholder="Cole sua chave AIza...">
+    <div class="row"><button id="savekey">Salvar e carregar</button></div>
+  </section>
+
+  <section>
+    <h2>Roteador</h2>
+    <select id="dev"></select>
+    <div class="row">
+      <select id="period">
+        <option value="1">Última 1 h</option>
+        <option value="6">Últimas 6 h</option>
+        <option value="24" selected>Últimas 24 h</option>
+        <option value="168">Últimos 7 dias</option>
+      </select>
+      <button id="center" class="sec">Centralizar</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="auto" checked> Atualizar a cada 15 s</label>
+  </section>
+
+  <section>
+    <h2>Agora</h2>
+    <div class="big" id="ago">—</div>
+    <dl class="kv" id="now"></dl>
+  </section>
+
+  <section>
+    <h2>Camadas</h2>
+    <label class="chk"><input type="checkbox" id="showTrail" checked> Trajeto</label>
+    <label class="chk"><input type="checkbox" id="showCov" checked> Cobertura do sinal</label>
+    <div class="row">
+      <select id="metric">
+        <option value="rsrp">RSRP (4G/5G)</option>
+        <option value="rssi">RSSI</option>
+        <option value="sinr">SINR</option>
+      </select>
+    </div>
+    <div class="legend" id="legend"></div>
+    <dl class="kv" id="stats"></dl>
+  </section>
+
+  <section>
+    <h2>Compartilhar</h2>
+    <div class="row"><button id="share" class="sec">Copiar link deste roteador</button></div>
+    <small id="sharemsg">Quem abrir o link vê a posição ao vivo.</small>
+  </section>
+
+  <small><a href="./">← Playground do mapa</a></small>
+</aside>
+<div id="map"></div>
+
+<script>
+{
+const SB_URL = "https://ihgxnmwhfpnsysdnpsab.supabase.co";
+const SB_KEY = "sb_publishable_cR9teUptA8c0qkPaVRbqBQ_bBWqJyjB";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const setStatus = (t, cls = "") => { $("status").className = cls; $("status").textContent = t; };
+
+let KEY = "";
+try { KEY = localStorage.getItem("gmaps_key") || ""; } catch (e) {}
+$("savekey").onclick = () => { try { localStorage.setItem("gmaps_key", $("key").value.trim()); } catch (e) {} location.reload(); };
+
+const SCALES = {
+  rsrp: { unit: "dBm", steps: [[-80, "Excelente"], [-90, "Bom"], [-100, "Regular"], [-110, "Fraco"], [-Infinity, "Ruim"]] },
+  rssi: { unit: "dBm", steps: [[-65, "Excelente"], [-75, "Bom"], [-85, "Regular"], [-95, "Fraco"], [-Infinity, "Ruim"]] },
+  sinr: { unit: "dB",  steps: [[20, "Excelente"], [13, "Bom"], [0, "Regular"], [-5, "Fraco"], [-Infinity, "Ruim"]] },
+};
+const COLORS = ["#1fbf5f", "#9ad13a", "#f2c230", "#f28a30", "#e5484d"];
+const grade = (metric, v) => SCALES[metric].steps.findIndex(([min]) => v >= min);
+
+function renderLegend() {
+  const m = $("metric").value, s = SCALES[m];
+  $("legend").innerHTML = s.steps.map(([min, name], i) =>
+    `<span><i style="background:${COLORS[i]}"></i>${name}${Number.isFinite(min) ? ` ≥ ${min}` : ""}</span>`).join("") +
+    `<span><small>${s.unit}</small></span>`;
+}
+
+async function sb(path) {
+  const r = await fetch(`${SB_URL}/rest/v1/${path}`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` } });
+  if (!r.ok) throw new Error(`Supabase ${r.status}`);
+  return r.json();
+}
+
+const ago = iso => {
+  if (!iso) return "sem dados";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "agora";
+  if (s < 3600) return `há ${Math.round(s / 60)} min`;
+  if (s < 86400) return `há ${Math.round(s / 3600)} h`;
+  return `há ${Math.round(s / 86400)} d`;
+};
+const fmt = (v, u = "", d = 0) => v === null || v === undefined ? "—" : `${Number(v).toFixed(d)}${u}`;
+
+let map, info, liveMarker, trail, circles = [], devices = [], points = [], timer, AdvancedMarkerElement, PinElement, fitted = false;
+
+function renderNow(dev, last) {
+  $("ago").textContent = dev.last_fix_at ? `Posição ${ago(dev.last_fix_at)}` : "Sem posição ainda";
+  const rows = [
+    ["Coordenadas", dev.last_lat != null ? `${dev.last_lat.toFixed(5)}, ${dev.last_lon.toFixed(5)}` : "—"],
+    ["Velocidade", fmt(last?.speed, " km/h")],
+    ["Satélites", fmt(last?.sats)],
+    ["Rede", [dev.last_operator, dev.last_net_type].filter(Boolean).join(" · ") || "—"],
+    ["RSRP", fmt(dev.last_rsrp, " dBm")],
+    ["RSSI", fmt(dev.last_rssi, " dBm")],
+    ["SINR", fmt(dev.last_sinr, " dB", 1)],
+    ["Sinal recebido", ago(dev.last_signal_at)],
+  ];
+  $("now").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+}
+
+function renderStats() {
+  const m = $("metric").value;
+  const vals = points.filter(p => p.lat != null && p[m] != null).map(p => p[m]);
+  const weak = vals.filter(v => grade(m, v) >= 3).length;
+  const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  $("stats").innerHTML = [
+    ["Pontos no período", points.filter(p => p.lat != null).length],
+    [`Amostras de ${m.toUpperCase()}`, vals.length],
+    ["Média", fmt(avg, ` ${SCALES[m].unit}`, 1)],
+    ["Fraco ou ruim", vals.length ? `${Math.round(weak / vals.length * 100)}%` : "—"],
+  ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+}
+
+function drawLayers() {
+  const gps = points.filter(p => p.lat != null);
+  trail.setPath(gps.map(p => ({ lat: p.lat, lng: p.lon })));
+  trail.setMap($("showTrail").checked ? map : null);
+
+  circles.forEach(c => c.setMap(null));
+  circles = [];
+  if ($("showCov").checked) {
+    const m = $("metric").value;
+    for (const p of gps) {
+      if (p[m] == null) continue;
+      const g = grade(m, p[m]);
+      const c = new google.maps.Circle({ map, center: { lat: p.lat, lng: p.lon }, radius: 45,
+        strokeWeight: 0, fillColor: COLORS[g], fillOpacity: 0.75, clickable: true });
+      c.addListener("click", () => {
+        const d = document.createElement("div");
+        d.style.color = "#111";
+        d.textContent = `${new Date(p.ts).toLocaleString("pt-BR")} — RSRP ${fmt(p.rsrp)} · RSSI ${fmt(p.rssi)} · SINR ${fmt(p.sinr, "", 1)} · ${p.operator || ""} ${p.net_type || ""}`;
+        info.setContent(d); info.setPosition(c.getCenter()); info.open({ map });
+      });
+      circles.push(c);
+    }
+  }
+  renderStats();
+}
+
+async function refresh() {
+  const id = $("dev").value;
+  if (!id) return;
+  try {
+    const since = new Date(Date.now() - Number($("period").value) * 3600e3).toISOString();
+    const [devs, pts] = await Promise.all([
+      sb(`devices?select=id,name,model,last_lat,last_lon,last_fix_at,last_rssi,last_rsrp,last_rsrq,last_sinr,last_operator,last_net_type,last_signal_at&id=eq.${encodeURIComponent(id)}`),
+      sb(`positions?select=ts,lat,lon,speed,sats,rssi,rsrp,rsrq,sinr,operator,net_type&device_id=eq.${encodeURIComponent(id)}&ts=gte.${encodeURIComponent(since)}&order=ts.asc&limit=5000`),
+    ]);
+    const dev = devs[0];
+    points = pts;
+    const lastGps = [...pts].reverse().find(p => p.lat != null);
+    renderNow(dev, lastGps);
+    if (map) {
+      drawLayers();
+      if (dev.last_lat != null) {
+        const pos = { lat: dev.last_lat, lng: dev.last_lon };
+        liveMarker.position = pos;
+        liveMarker.map = map;
+        liveMarker.title = dev.name;
+        if (!fitted) { map.setCenter(pos); map.setZoom(14); fitted = true; }
+      }
+    }
+    setStatus(`Atualizado às ${new Date().toLocaleTimeString("pt-BR")}`, "o");
+  } catch (e) {
+    setStatus("Erro ao buscar dados: " + e.message, "e");
+  }
+}
+
+function schedule() {
+  clearInterval(timer);
+  if ($("auto").checked) timer = setInterval(refresh, 15000);
+}
+
+async function initMap() {
+  if (!KEY) { $("keybox").hidden = false; setStatus("Cole a chave do Google Maps para ver o mapa.", "e"); return; }
+  window.gm_authFailure = () => setStatus("Google Maps recusou a chave (domínio não autorizado?).", "e");
+  (g=>{var h,a,k,p="The Google Maps JavaScript API",c="google",l="importLibrary",q="__ib__",m=document,b=window;b=b[c]||(b[c]={});var d=b.maps||(b.maps={}),r=new Set,e=new URLSearchParams,u=()=>h||(h=new Promise(async(f,n)=>{await (a=m.createElement("script"));e.set("libraries",[...r]+"");for(k in g)e.set(k.replace(/[A-Z]/g,t=>"_"+t[0].toLowerCase()),g[k]);e.set("callback",c+".maps."+q);a.src=`https://maps.${c}apis.com/maps/api/js?`+e;d[q]=f;a.onerror=()=>h=n(Error(p+" could not load."));a.nonce=m.querySelector("script[nonce]")?.nonce||"";m.head.append(a)}));d[l]?console.warn(p+" only loads once. Ignoring:",g):d[l]=(f,...n)=>r.add(f)&&u().then(()=>d[l](f,...n))})({key: KEY, v: "weekly", language: "pt-BR", region: "BR"});
+  const { Map, InfoWindow, Polyline } = await google.maps.importLibrary("maps");
+  ({ AdvancedMarkerElement, PinElement } = await google.maps.importLibrary("marker"));
+  map = new Map($("map"), { center: { lat: -22.9, lng: -43.2 }, zoom: 9, mapId: "DEMO_MAP_ID", mapTypeControl: false, streetViewControl: false });
+  info = new InfoWindow();
+  trail = new Polyline({ strokeColor: "#4f8cff", strokeOpacity: 0.9, strokeWeight: 4 });
+  const pin = new PinElement({ background: "#4f8cff", borderColor: "#fff", glyphColor: "#fff", scale: 1.2 });
+  liveMarker = new AdvancedMarkerElement({ content: pin.element });
+}
+
+async function start() {
+  renderLegend();
+  try {
+    devices = await sb("devices?select=id,name&order=name");
+  } catch (e) { setStatus("Não consegui ler os roteadores: " + e.message, "e"); return; }
+  $("dev").innerHTML = devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join("");
+  const h = location.hash.slice(1);
+  if (devices.some(d => d.id === h)) $("dev").value = h;
+  try { await initMap(); } catch (e) { setStatus("Erro ao carregar o mapa: " + e.message, "e"); }
+  await refresh();
+  schedule();
+}
+
+$("dev").onchange = () => { fitted = false; history.replaceState(null, "", "#" + $("dev").value); refresh(); };
+$("period").onchange = refresh;
+$("auto").onchange = schedule;
+$("metric").onchange = () => { renderLegend(); if (map) drawLayers(); };
+$("showTrail").onchange = () => map && drawLayers();
+$("showCov").onchange = () => map && drawLayers();
+$("center").onclick = () => { if (map && liveMarker.position) { map.panTo(liveMarker.position); map.setZoom(15); } };
+$("share").onclick = async () => {
+  const link = location.origin + location.pathname + "#" + $("dev").value;
+  try { await navigator.clipboard.writeText(link); $("sharemsg").textContent = "Link copiado: " + link; }
+  catch (e) { $("sharemsg").textContent = link; }
+};
+window.addEventListener("hashchange", () => {
+  const h = location.hash.slice(1);
+  if (devices.some(d => d.id === h) && $("dev").value !== h) { $("dev").value = h; fitted = false; refresh(); }
+});
+
+start();
+}
+</script>
+</body>
+</html>
