@@ -132,7 +132,7 @@ const ago = iso => {
 };
 const fmt = (v, u = "", d = 0) => v === null || v === undefined ? "—" : `${Number(v).toFixed(d)}${u}`;
 
-let map, info, liveMarker, trail, covLayer, devices = [], points = [], timer, AdvancedMarkerElement, PinElement, fitted = false;
+let metricChosen = false, map, info, liveMarker, trail, covLayer, devices = [], points = [], timer, AdvancedMarkerElement, PinElement, fitted = false;
 
 function renderNow(dev, last) {
   $("ago").textContent = dev.last_fix_at ? `Posição ${ago(dev.last_fix_at)}` : "Sem posição ainda";
@@ -185,10 +185,15 @@ async function refresh() {
     const since = new Date(Date.now() - Number($("period").value) * 3600e3).toISOString();
     const [devs, pts] = await Promise.all([
       sb(`devices?select=id,name,model,last_lat,last_lon,last_fix_at,last_rssi,last_rsrp,last_rsrq,last_sinr,last_operator,last_net_type,last_signal_at&id=eq.${encodeURIComponent(id)}`),
-      sb(`positions?select=ts,source,lat,lon,speed,sats,rssi,rsrp,rsrq,sinr,operator,net_type&device_id=eq.${encodeURIComponent(id)}&ts=gte.${encodeURIComponent(since)}&order=ts.asc&limit=5000`),
+      sb(`positions?select=ts,source,lat,lon,speed,sats,rssi,rsrp,rsrq,sinr,operator,net_type&device_id=eq.${encodeURIComponent(id)}&ts=gte.${encodeURIComponent(since)}&order=ts.desc&limit=5000`),
     ]);
     const dev = devs[0];
-    points = pts;
+    points = pts.reverse(); // vem do mais novo para o mais antigo; o desenho usa ordem cronológica
+    if (!metricChosen) {
+      const has = m => points.some(p => p[m] != null);
+      const best = ["rsrp", "rssi", "sinr"].find(has);
+      if (best && best !== $("metric").value) { $("metric").value = best; renderLegend(); }
+    }
     const lastGps = [...pts].reverse().find(p => p.lat != null && p.source !== "signal");
     renderNow(dev, lastGps);
     if (map) {
@@ -255,7 +260,7 @@ async function start() {
 $("dev").onchange = () => { fitted = false; history.replaceState(null, "", "#" + $("dev").value); refresh(); };
 $("period").onchange = refresh;
 $("auto").onchange = schedule;
-$("metric").onchange = () => { renderLegend(); if (map) drawLayers(); };
+$("metric").onchange = () => { metricChosen = true; renderLegend(); if (map) drawLayers(); };
 $("showTrail").onchange = () => map && drawLayers();
 $("showCov").onchange = () => map && drawLayers();
 $("center").onclick = () => { if (map && liveMarker.position) { map.panTo(liveMarker.position); map.setZoom(15); } };
