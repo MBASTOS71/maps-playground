@@ -75,6 +75,18 @@ a{color:var(--acc)}
         <option value="sinr">SINR</option>
       </select>
     </div>
+    <div class="row">
+      <select id="style" aria-label="Estilo da cobertura">
+        <option value="heat" selected>Mapa de calor</option>
+        <option value="dots">Pontos</option>
+      </select>
+      <select id="cell" aria-label="Tamanho da área">
+        <option value="10">Área 10 m</option>
+        <option value="25" selected>Área 25 m</option>
+        <option value="100">Área 100 m</option>
+        <option value="500">Área 500 m</option>
+      </select>
+    </div>
     <div class="legend" id="legend"></div>
     <dl class="kv" id="stats"></dl>
   </section>
@@ -116,6 +128,14 @@ function renderLegend() {
     `<span><small>${s.unit}</small></span>`;
 }
 
+async function rpc(name, args) {
+  const r = await fetch(`${SB_URL}/rest/v1/rpc/${name}`, { method: "POST",
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(args) });
+  if (!r.ok) throw new Error(`Supabase ${r.status}`);
+  return r.json();
+}
+const BUCKET = { 1: 10, 6: 30, 24: 60, 168: 300 }; // segundos por ponto do trajeto
+
 async function sb(path) {
   const r = await fetch(`${SB_URL}/rest/v1/${path}`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` } });
   if (!r.ok) throw new Error(`Supabase ${r.status}`);
@@ -132,7 +152,7 @@ const ago = iso => {
 };
 const fmt = (v, u = "", d = 0) => v === null || v === undefined ? "—" : `${Number(v).toFixed(d)}${u}`;
 
-let metricChosen = false, map, info, liveMarker, trail, covLayer, devices = [], points = [], timer, AdvancedMarkerElement, PinElement, fitted = false;
+let metricChosen = false, map, info, liveMarker, trail, covLayer, heat = [], devices = [], track = [], cells = [], timer, AdvancedMarkerElement, PinElement, fitted = false;
 
 function renderNow(dev, last) {
   $("ago").textContent = dev.last_fix_at ? `Posição ${ago(dev.last_fix_at)}` : "Sem posição ainda";
@@ -151,28 +171,44 @@ function renderNow(dev, last) {
 
 function renderStats() {
   const m = $("metric").value;
-  const vals = points.filter(p => p.lat != null && p[m] != null).map(p => p[m]);
-  const weak = vals.filter(v => grade(m, v) >= 3).length;
-  const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  const cs = cells.filter(c => c[m] != null);
+  const n = cs.reduce((a, c) => a + c.n, 0);
+  const avg = n ? cs.reduce((a, c) => a + c[m] * c.n, 0) / n : null;
+  const weak = cs.filter(c => grade(m, c[m]) >= 3).reduce((a, c) => a + c.n, 0);
   $("stats").innerHTML = [
-    ["Pontos no período", points.filter(p => p.lat != null).length],
-    [`Amostras de ${m.toUpperCase()}`, vals.length],
+    ["Pontos no período", track.reduce((a, t) => a + t.n, 0)],
+    [`Amostras de ${m.toUpperCase()}`, n],
+    ["Áreas medidas", cs.length],
     ["Média", fmt(avg, ` ${SCALES[m].unit}`, 1)],
-    ["Fraco ou ruim", vals.length ? `${Math.round(weak / vals.length * 100)}%` : "—"],
+    ["Fraco ou ruim", n ? `${Math.round(weak / n * 100)}%` : "—"],
   ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 }
 
+function cellInfo(c, at) {
+  const d = document.createElement("div");
+  d.style.color = "#111";
+  d.textContent = `${c.n} amostras · RSSI ${fmt(c.rssi, " dBm", 1)} · RSRP ${fmt(c.rsrp, " dBm", 1)} · SINR ${fmt(c.sinr, " dB", 1)} · ${c.operator || ""} ${c.net_type || ""} · última ${new Date(c.last_ts).toLocaleString("pt-BR")}`;
+  info.setContent(d); info.setPosition(at); info.open({ map });
+}
+
 function drawLayers() {
-  const gps = points.filter(p => p.lat != null);
-  trail.setPath(gps.map(p => ({ lat: p.lat, lng: p.lon })));
+  trail.setPath(track.map(t => ({ lat: t.lat, lng: t.lon })));
   trail.setMap($("showTrail").checked ? map : null);
 
   covLayer.forEach(f => covLayer.remove(f));
+  heat.forEach(h => h.setMap(null));
+  heat = [];
   if ($("showCov").checked) {
-    const m = $("metric").value;
-    for (const p of gps) {
-      if (p[m] == null) continue;
-      covLayer.add({ geometry: new google.maps.Data.Point({ lat: p.lat, lng: p.lon }), properties: { p, color: COLORS[grade(m, p[m])] } });
+    const m = $("metric").value, size = Number($("cell").value), dots = $("style").value === "dots";
+    for (const c of cells) {
+      if (c[m] == null) continue;
+      const color = COLORS[grade(m, c[m])], center = { lat: c.lat, lng: c.lon };
+      if (dots) { covLayer.add({ geometry: new google.maps.Data.Point(center), properties: { c, color } }); continue; }
+      // Mapa de calor: um halo largo e suave e um núcleo mais forte por área medida
+      const halo = new google.maps.Circle({ map, center, radius: size * 2.2, strokeWeight: 0, fillColor: color, fillOpacity: 0.16, clickable: false });
+      const core = new google.maps.Circle({ map, center, radius: size * 1.1, strokeWeight: 0, fillColor: color, fillOpacity: 0.42 });
+      core.addListener("click", ev => cellInfo(c, ev.latLng));
+      heat.push(halo, core);
     }
   }
   renderStats();
@@ -182,19 +218,21 @@ async function refresh() {
   const id = $("dev").value;
   if (!id) return;
   try {
-    const since = new Date(Date.now() - Number($("period").value) * 3600e3).toISOString();
-    const [devs, pts] = await Promise.all([
+    const hours = Number($("period").value);
+    const since = new Date(Date.now() - hours * 3600e3).toISOString();
+    const [devs, tr, cv, last] = await Promise.all([
       sb(`devices?select=id,name,model,last_lat,last_lon,last_fix_at,last_rssi,last_rsrp,last_rsrq,last_sinr,last_operator,last_net_type,last_signal_at&id=eq.${encodeURIComponent(id)}`),
-      sb(`positions?select=ts,source,lat,lon,speed,sats,rssi,rsrp,rsrq,sinr,operator,net_type&device_id=eq.${encodeURIComponent(id)}&ts=gte.${encodeURIComponent(since)}&order=ts.desc&limit=5000`),
+      rpc("rut_track", { dev: id, since, bucket_seconds: BUCKET[hours] || 60 }),
+      rpc("rut_coverage", { dev: id, since, cell_m: Number($("cell").value) }),
+      sb(`positions?select=speed,sats&device_id=eq.${encodeURIComponent(id)}&source=neq.signal&lat=not.is.null&order=ts.desc&limit=1`),
     ]);
     const dev = devs[0];
-    points = pts.reverse(); // vem do mais novo para o mais antigo; o desenho usa ordem cronológica
+    track = tr; cells = cv;
     if (!metricChosen) {
-      const has = m => points.some(p => p[m] != null);
-      const best = ["rsrp", "rssi", "sinr"].find(has);
+      const best = ["rsrp", "rssi", "sinr"].find(m => cells.some(c => c[m] != null));
       if (best && best !== $("metric").value) { $("metric").value = best; renderLegend(); }
     }
-    const lastGps = [...pts].reverse().find(p => p.lat != null && p.source !== "signal");
+    const lastGps = last[0];
     renderNow(dev, lastGps);
     if (map) {
       drawLayers();
@@ -204,9 +242,13 @@ async function refresh() {
         liveMarker.map = map;
         liveMarker.title = dev.name;
         if (!fitted) {
-          const gps = pts.filter(p => p.lat != null);
-          if (gps.length > 1) { const b = new google.maps.LatLngBounds(); gps.forEach(p => b.extend({ lat: p.lat, lng: p.lon })); map.fitBounds(b, 40); }
-          else { map.setCenter(pos); map.setZoom(14); }
+          if (track.length > 1) {
+            const b = new google.maps.LatLngBounds();
+            track.forEach(t => b.extend({ lat: t.lat, lng: t.lon }));
+            const ne = b.getNorthEast(), sw = b.getSouthWest();
+            if (Math.abs(ne.lat() - sw.lat()) < 0.002 && Math.abs(ne.lng() - sw.lng()) < 0.002) { map.setCenter(pos); map.setZoom(17); }
+            else map.fitBounds(b, 40);
+          } else { map.setCenter(pos); map.setZoom(17); }
           fitted = true;
         }
       }
@@ -232,13 +274,7 @@ async function initMap() {
   info = new InfoWindow();
   covLayer = new google.maps.Data({ map });
   covLayer.setStyle(f => ({ icon: { path: google.maps.SymbolPath.CIRCLE, scale: 7, fillColor: f.getProperty("color"), fillOpacity: 0.9, strokeColor: "#ffffff", strokeWeight: 1 } }));
-  covLayer.addListener("click", ev => {
-    const p = ev.feature.getProperty("p");
-    const d = document.createElement("div");
-    d.style.color = "#111";
-    d.textContent = `${new Date(p.ts).toLocaleString("pt-BR")} — RSRP ${fmt(p.rsrp)} · RSSI ${fmt(p.rssi)} · SINR ${fmt(p.sinr, "", 1)} · ${p.operator || ""} ${p.net_type || ""}`;
-    info.setContent(d); info.setPosition(ev.latLng); info.open({ map });
-  });
+  covLayer.addListener("click", ev => cellInfo(ev.feature.getProperty("c"), ev.latLng));
   trail = new Polyline({ strokeColor: "#4f8cff", strokeOpacity: 0.9, strokeWeight: 4 });
   const pin = new PinElement({ background: "#4f8cff", borderColor: "#fff", glyphColor: "#fff", scale: 1.2 });
   liveMarker = new AdvancedMarkerElement({ content: pin.element });
@@ -263,6 +299,8 @@ $("auto").onchange = schedule;
 $("metric").onchange = () => { metricChosen = true; renderLegend(); if (map) drawLayers(); };
 $("showTrail").onchange = () => map && drawLayers();
 $("showCov").onchange = () => map && drawLayers();
+$("style").onchange = () => map && drawLayers();
+$("cell").onchange = refresh;
 $("center").onclick = () => { if (map && liveMarker.position) { map.panTo(liveMarker.position); map.setZoom(15); } };
 $("share").onclick = async () => {
   const link = location.origin + location.pathname + "#" + $("dev").value;
